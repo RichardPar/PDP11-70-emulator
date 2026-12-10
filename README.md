@@ -194,8 +194,6 @@ Changes in this fork, on top of upstream commit 11aa556.
   wanted, and the hot code runs from internal RAM.
 * A further third faster on the ESP32-S3 DevKitC: switch statements may use jump tables again, no stack protector and
   assertions, and cheaper MMU checks.
-* Logging is a build switch: the target `esp32s3_devkit_n16r8_nolog` leaves it all out, for about 14% more speed but no
-  `log` or trace output. Build with `cd ESP32 && pio run -e esp32s3_devkit_n16r8_nolog -t upload`.
 * FP11 floating point unit of the 11/70, on all targets. It is done in software (`fp11.cpp`, following SimH). Random
   instructions give the same results as SimH, and pdp11_os BASIC runs with it in the Linux build and on the ESP32-S3.
 * New `multinet` network mode: IP straight over the WiFi of the board, DECnet over a Multinet link to a router.
