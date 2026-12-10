@@ -189,6 +189,8 @@ Changes in this fork, on top of upstream commit 11aa556.
 * The `deuna`/`deqna` setting is saved and restored the same way, see `loadeth` and `deuna off`.
 * NBD: no more crash (double free) when the server cannot be reached.
 * VXLAN: full size Ethernet frames are no longer cut off.
+* FP11 floating point unit of the 11/70, on all targets. It is done in software (`fp11.cpp`, following SimH). Random
+  instructions give the same results as SimH, and pdp11_os BASIC runs with it in the Linux build and on the ESP32-S3.
 * New `multinet` network mode: IP straight over the WiFi of the board, DECnet over a Multinet link to a router.
 * ESP32: boots the saved setup after a countdown, see `autoboot`.
 * ESP32: WiFi power saving is off. Ping to the board went from about 130 ms to 4 ms; boot and disk speed did not change.

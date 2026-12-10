@@ -4,6 +4,7 @@
 #pragma once
 
 #include "gen.h"
+#include "fp11.h"
 #if IS_POSIX
 #include <ArduinoJson.h>
 #endif
@@ -48,7 +49,7 @@ private:
 	uint16_t sp[3 + 1]; // stackpointers, MF../MT.. select via 12/13 from PSW, others via 14/15
 	uint16_t pc                 { 0     };
 	uint16_t psw                { 0     };
-	uint16_t fpsr               { 0     };
+	fp11_state_t fp;
 	uint16_t stack_limit_register { 0400 };
 	int      processing_trap_depth { 0  };
 	std::optional<int> delayed_trap {   };  // invoked after completion of the instruction
@@ -90,6 +91,26 @@ private:
 	gam_rc_t getGAM(const uint8_t mode, const uint8_t reg, const word_mode_t word_mode, const bool read_value = true);
 	gam_rc_t getGAMAddress(const uint8_t mode, const int reg, const word_mode_t word_mode);
 	bool     putGAM(const gam_rc_t & g, const uint16_t value); // returns false when flag registers should not be updated
+
+	// FP11, see fp11.cpp
+	typedef struct {
+		uint16_t    addr;
+		d_i_space_t space;
+		int         reg;    // register to change when the instruction completes, or -1
+		int         delta;
+	} fp_operand_t;
+
+	fp_operand_t fp_address    (const uint8_t spec, const int length);
+	bool         fp_operand    (const uint8_t spec, const int length, fp_operand_t *const o);
+	void         fp_commit     (const fp_operand_t & o);
+	uint16_t     fp_read_word  (const fp_operand_t & o, const int offset);
+	void         fp_write_words(const fp_operand_t & o, const uint64_t value, const int n);
+	uint16_t     fp_load_word  (const uint8_t spec);
+	void         fp_store_word (const uint8_t spec, const uint16_t v);
+	bool         fp_load       (const uint8_t spec, const fp_operand_t & o, const int length, uint64_t *const v);
+	void         fp_store      (const uint8_t spec, const fp_operand_t & o, const int length, const uint64_t v);
+	void         fp_set_ac     (const int nr, const uint64_t v);
+	void         floating_point_instruction(const uint16_t instr);
 
 	std::optional<bool> conditional_branch_instructions_evaluate(const uint16_t instr) const;
 	bool double_operand_instructions(const uint16_t instr);
@@ -180,6 +201,7 @@ public:
 
 	uint16_t get_stackpointer(const int which) const { assert(which >= 0 && which < 4); return sp[which]; }
 	uint16_t getPC() const { return pc; }
+	fp11_state_t & get_fp11_state() { return fp; }
 	void set_stackpointer(const int which, const uint16_t value) { assert(which >= 0 && which < 4); sp[which] = value; }
 	void setPC(const uint16_t value) { pc = value; }
 
