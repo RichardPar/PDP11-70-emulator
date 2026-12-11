@@ -816,8 +816,8 @@ int main(int argc, char *argv[])
 				*running = true;
 
 				cpu *const c = b->getCpu();
-				while(event == EVENT_NONE)
-					c->step();
+				// not a step() per instruction: see cpu::run_until()
+				c->run_until(&event);
 
 				*running = false;
 

@@ -15,6 +15,7 @@
 #include "device.h"
 #include "dc11.h"
 #include "dz11.h"
+#include "log.h"
 #include "mmu.h"
 #include "rk05.h"
 #include "rl02.h"
@@ -153,9 +154,31 @@ public:
 	deqna  *getDEQNA()  { return deqna_;  }
 	deuna  *getDEUNA()  { return deuna_;  }
 
-	uint16_t read(const uint16_t a, const word_mode_t word_mode, const int run_mode, const d_i_space_t s = i_space);
+	// Everything read() does not do inline: I/O page, address beyond the end of RAM, odd word
+	// address. Takes the already translated address, as translating again could trap twice.
+	uint16_t read_slow(const uint16_t addr_in, const word_mode_t word_mode, const int run_mode, const d_i_space_t space, const uint32_t m_offset, const int page_index);
+
+	// Every CPU data and instruction fetch comes through here, so it is inline with only the
+	// common case in it: an aligned access to RAM. Out of line, saving and restoring registers
+	// on entry and exit alone took ~14 % of the run time on a Cortex-A7. Keep the inline part
+	// small; anything rare belongs in read_slow(). It must behave exactly like read_slow()
+	// would for the same access (same page-accessed bit, same logging).
+	uint16_t read(const uint16_t addr_in, const word_mode_t word_mode, const int run_mode, const d_i_space_t space_in = i_space) {
+		// D-space only matters when asked for: i_space callers skip reading MMR3
+		auto space = space_in != i_space && mmu_->get_use_data_space(run_mode) ? space_in : i_space;
+		const auto [ m_offset, page_index ] = mmu_->calculate_physical_address(run_mode, addr_in, false, space);
+
+		if (m_offset < mmu_->get_io_base() && m_offset < m->get_memory_size() && (word_mode == wm_byte || (m_offset & 1) == 0)) [[likely]] {
+			mmu_->set_page_accessed(page_index);
+			uint16_t temp = word_mode == wm_byte ? m->read_byte(m_offset) : m->read_word(m_offset);
+			DOLOG(log_ss::LS_BUS, "READ from %06o/%07o %c %c: %06o (%d)", addr_in, m_offset, space == d_space ? 'D' : 'I', word_mode == wm_byte ? 'B' : 'W', temp, run_mode);
+			return temp;
+		}
+
+		return read_slow(addr_in, word_mode, run_mode, space, m_offset, page_index);
+	}
 	uint8_t  read_byte(const uint16_t a) override { return read(a, wm_byte, c->getPSW_runmode()); }
-	uint16_t read_word(const uint16_t a, const d_i_space_t s);
+	uint16_t read_word(const uint16_t a, const d_i_space_t s) { return read(a, wm_word, c->getPSW_runmode(), s); }
 	uint16_t read_word(const uint16_t a) override { return read_word(a, i_space); }
 	std::optional<uint16_t> peek_word(const int run_mode, const uint16_t a);
 	// translate an 18-bit Unibus DMA address to a physical address
@@ -165,10 +188,29 @@ public:
 	uint16_t read_physical(const uint32_t a);
 	uint16_t read_physical_byte(const uint32_t a);
 
-	bool     write(const uint16_t a, const word_mode_t word_mode, const uint16_t value, const int run_mode, const d_i_space_t s = i_space);
+	// Counterpart of read_slow() for writes.
+	bool     write_slow(const uint16_t addr_in, const word_mode_t word_mode, const uint16_t value, const d_i_space_t space, const uint32_t m_offset, const int page_index);
+
+	// Inline for the same reason as read(); returns false for RAM (no I/O side effect).
+	bool     write(const uint16_t addr_in, const word_mode_t word_mode, const uint16_t value, const int run_mode, const d_i_space_t space_in = i_space) {
+		auto space = space_in != i_space && mmu_->get_use_data_space(run_mode) ? space_in : i_space;
+		const auto [ m_offset, page_index ] = mmu_->calculate_physical_address(run_mode, addr_in, true, space);
+
+		if (m_offset < mmu_->get_io_base() && m_offset < m->get_memory_size() && (word_mode == wm_byte || (m_offset & 1) == 0)) [[likely]] {
+			DOLOG(log_ss::LS_BUS, "WRITE to %06o/%07o %c %c: %06o", addr_in, m_offset, space == d_space ? 'D' : 'I', word_mode == wm_byte ? 'B' : 'W', value);
+			mmu_->set_page_written_to(page_index);
+			if (word_mode == wm_byte)
+				m->write_byte(m_offset, value);
+			else
+				m->write_word(m_offset, value);
+			return false;
+		}
+
+		return write_slow(addr_in, word_mode, value, space, m_offset, page_index);
+	}
 	void     write_unibus_byte(const uint32_t a, const uint8_t value);
 	void     write_byte(const uint16_t a, const uint8_t value) override { write(a, wm_byte, value, c->getPSW_runmode()); }
-	void     write_word(const uint16_t a, const uint16_t value, const d_i_space_t s);
+	void     write_word(const uint16_t a, const uint16_t value, const d_i_space_t s) { write(a, wm_word, value, c->getPSW_runmode(), s); }
 	void     write_word(const uint16_t a, const uint16_t value) override { write_word(a, value, i_space); }
 	void     write_physical(const uint32_t a, const uint16_t value);
 	void     write_unibus_word(const uint32_t a, const uint16_t value);

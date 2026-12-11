@@ -2733,7 +2733,9 @@ std::unordered_map<std::string, std::vector<std::string> > cpu::disassemble(cons
 	return out;
 }
 
-HOTCODE bool cpu::step()
+// step_interrupts() and step_instruction() are always_inline so that step() and run_until() each
+// get a copy without a call in between: run_until() is only faster if its loop body is flat.
+HOTCODE __attribute__((always_inline)) inline void cpu::step_interrupts()
 {
 	instructions_executed++;
 
@@ -2760,26 +2762,38 @@ HOTCODE bool cpu::step()
 			execute_any_pending_interrupt();
 		}
 	}
+}
+
+// Throws an int when the instruction traps (MMU abort, odd address, bus error, ...); the trap
+// itself has been set up by then, the caller only has to resume.
+HOTCODE __attribute__((always_inline)) inline bool cpu::step_instruction()
+{
+	mmu_->MMRStartInstruction(pc);
+	uint16_t instr = b->read_word(pc);
+	add_register(7, 2);
+
+	if ((instr & 0170000) == 0170000) {
+		floating_point_instruction(instr);
+		return true;
+	}
+
+	if (double_operand_instructions(instr) || conditional_branch_instructions(instr) || condition_code_operations(instr) || misc_operations(instr)) {
+		return true;
+	}
+
+	DOLOG(log_ss::LS_CPU, "UNHANDLED instruction %06o @ %06o", instr, pc - 2);
+
+	trap(010);  // reserved instruction
+
+	return false;
+}
+
+HOTCODE bool cpu::step()
+{
+	step_interrupts();
 
 	try {
-		mmu_->MMRStartInstruction(pc);
-		uint16_t instr = b->read_word(pc);
-		add_register(7, 2);
-
-		if ((instr & 0170000) == 0170000) {
-			floating_point_instruction(instr);
-			return true;
-		}
-
-		if (double_operand_instructions(instr) || conditional_branch_instructions(instr) || condition_code_operations(instr) || misc_operations(instr)) {
-			return true;
-		}
-
-		DOLOG(log_ss::LS_CPU, "UNHANDLED instruction %06o @ %06o", instr, pc - 2);
-
-		trap(010);  // reserved instruction
-
-		return false;
+		return step_instruction();
 	}
 	catch(const int exception_nr) {
 		DOLOG(log_ss::LS_TRACE, "trap during execution of command (%d)", exception_nr);
@@ -2789,6 +2803,41 @@ HOTCODE bool cpu::step()
 	}
 
 	return true;
+}
+
+// The run loop. Calling step() per instruction cost a call plus the prologue/epilogue of a
+// function with a try block (all callee-saved registers pushed and popped): ~8 % of the run
+// time on a Cortex-A7, more than most instructions take to execute. Here the try is entered
+// once and left only on a trap (rare), after which the outer loop enters it again.
+//
+// stop_event is read with a relaxed load (load_relaxed_p): the default seq_cst load puts a
+// dmb barrier before and after it on ARM, i.e. two barriers per emulated instruction, worth
+// ~3.6 %. Relaxed is enough: the loop only has to see the new value eventually, and nothing
+// else is handed over through this variable.
+HOTCODE void cpu::run_until(kek_event_t *const stop_event)
+{
+	while(load_relaxed_p(stop_event) == EVENT_NONE) {
+		// first instruction after (re)entering: interrupt check outside the try, as in step()
+		step_interrupts();
+
+		try {
+			step_instruction();
+
+			// Hot path. Unlike step(), an exception from step_interrupts() is caught here
+			// instead of ending the emulation thread.
+			while(load_relaxed_p(stop_event) == EVENT_NONE) {
+				step_interrupts();
+				step_instruction();
+			}
+		}
+		catch(const int exception_nr) {
+			// as in step()
+			DOLOG(log_ss::LS_TRACE, "trap during execution of command (%d)", exception_nr);
+
+			if (fp.trap_pending)
+				any_queued_interrupts = true;
+		}
+	}
 }
 
 #if IS_POSIX

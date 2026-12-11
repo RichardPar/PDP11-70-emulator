@@ -331,6 +331,13 @@ uint16_t bus::read_IO(const uint16_t a, const word_mode_t word_mode, const int, 
 		return 0;
 	}
 
+	// The console terminal comes before the long chain of register checks below: software
+	// polls its receiver status (0177560) for a key press, the benchmark once per loop, and
+	// that read used to walk ~30 comparisons first. Safe to move: no check above or below
+	// covers 0177560-0177567. It must stay after the odd-address check.
+	if (tty_ && a >= PDP11TTY_BASE && a < PDP11TTY_END)
+		return word_mode == wm_byte ? tty_->read_byte(a) : tty_->read_word(a);
+
 	if (a == ADDR_CPU_ERR) { // cpu error register
 		uint16_t temp = mmu_->getCPUERR();
 		DOLOG(log_ss::LS_BUS_IO, "READ-I/O CPU error: %03o", temp);
@@ -515,8 +522,6 @@ uint16_t bus::read_IO(const uint16_t a, const word_mode_t word_mode, const int, 
 	if (rl02_ && a >= RL02_BASE && a < RL02_END)
 		return word_mode == wm_byte ? rl02_->read_byte(a) : rl02_->read_word(a);
 
-	if (tty_ && a >= PDP11TTY_BASE && a < PDP11TTY_END)
-		return word_mode == wm_byte ? tty_->read_byte(a) : tty_->read_word(a);
 
 	if (dc11_ && a >= DC11_BASE && a < DC11_END)
 		return word_mode == wm_byte ? dc11_->read_byte(a) : dc11_->read_word(a);
@@ -587,16 +592,15 @@ HOTCODE void bus::verify_pointer_bounds(const uint32_t m_offset, const int page_
 	}
 }
 
-HOTCODE uint16_t bus::read(const uint16_t addr_in, const word_mode_t word_mode, const int run_mode, const d_i_space_t space_in)
+// The out-of-line part of bus::read() (bus.h): I/O page, address beyond RAM, odd word address.
+// m_offset/page_index come translated by the caller.
+uint16_t bus::read_slow(const uint16_t addr_in, const word_mode_t word_mode, const int run_mode, const d_i_space_t space, const uint32_t m_offset, const int page_index)
 {
-	auto     space    = mmu_->get_use_data_space(run_mode) ? space_in : i_space;
-	const auto [ m_offset, page_index ] = mmu_->calculate_physical_address(run_mode, addr_in, false, space);
-
 	uint32_t io_base  = mmu_->get_io_base();
 	bool     is_io    = m_offset >= io_base;
 	int      apf      = addr_in >> 13;
 
-	if (is_io) {
+	if (is_io) [[unlikely]] {
 		uint16_t a = m_offset - io_base + 0160000;  // TODO
 		return read_IO(a, word_mode, run_mode, space, apf, page_index);
 	}
@@ -879,16 +883,14 @@ bool bus::write_IO(const uint16_t a, const word_mode_t word_mode, const int page
 	throw 9;
 }
 
-HOTCODE bool bus::write(const uint16_t addr_in, const word_mode_t word_mode, const uint16_t value, const int run_mode, const d_i_space_t space_in)
+// The out-of-line part of bus::write() (bus.h): I/O page, address beyond RAM, odd word address.
+bool bus::write_slow(const uint16_t addr_in, const word_mode_t word_mode, const uint16_t value, const d_i_space_t space, const uint32_t m_offset, const int page_index)
 {
 	const uint8_t apf        = addr_in >> 13; // active page field
-	auto          space      = mmu_->get_use_data_space(run_mode) ? space_in : i_space;
-	const auto [ m_offset, page_index ] = mmu_->calculate_physical_address(run_mode, addr_in, true, space);
-
 	uint32_t      io_base    = mmu_->get_io_base();
 	bool          is_io      = m_offset >= io_base;
 
-	if (is_io) {
+	if (is_io) [[unlikely]] {
 		uint16_t a = m_offset - io_base + 0160000;  // TODO
 		return write_IO(a, word_mode, apf, value);
 	}
@@ -961,10 +963,6 @@ uint16_t bus::read_physical_byte(const uint32_t a)
 	return value;
 }
 
-HOTCODE uint16_t bus::read_word(const uint16_t a, const d_i_space_t s)
-{
-	return read(a, wm_word, c->getPSW_runmode(), s);
-}
 
 std::optional<uint16_t> bus::peek_word(const int run_mode, const uint16_t a)
 {
@@ -980,10 +978,6 @@ std::optional<uint16_t> bus::peek_word(const int run_mode, const uint16_t a)
 	return m->read_word(meta.physical_instruction);
 }
 
-HOTCODE void bus::write_word(const uint16_t a, const uint16_t value, const d_i_space_t s)
-{
-	write(a, wm_word, value, c->getPSW_runmode(), s);
-}
 
 // TODO check for odd address
 uint16_t bus::read_unibus_word(const uint32_t a) const
