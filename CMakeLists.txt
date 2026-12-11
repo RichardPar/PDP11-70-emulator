@@ -76,6 +76,7 @@ set(APP_SOURCES
   error.cpp
   eth_transport.cpp
   eth_transport_linux.cpp
+  eth_transport_packet.cpp
   eth_transport_vxlan.cpp
   eth_transport_multinet.cpp
   mac_nat.cpp
