@@ -62,6 +62,10 @@ To change the kernel permanently, add `CONFIG_...` lines to `kernel.config`.
 
 - On first boot the root partition grows to fill the card.
 - Eth0 gets its address over DHCP. Then kek starts. Its log is `/userdata/kek/kek.out`.
+- The board has no MAC address of its own (u-boot picks a random one at every boot), so
+  `/etc/init.d/S39ethaddr` sets a fixed one before DHCP: derived from the chip's serial
+  number, so the same on every boot and after reflashing. To choose it yourself, put it in
+  `/userdata/ethaddr` (e.g. `02:12:34:56:78:9a`).
 - `telnet <board IP> 2323` gives the PDP-11 console.
 - ssh and adb log in as root, password `luckfox`.
 
