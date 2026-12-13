@@ -3,7 +3,8 @@
 ![Luckfox Pico Plus](../images/luckfox-pico-plus.png)
 
 `mk-sdcard.sh` builds a complete SD card image from source and writes it to
-`out/luckfox-kek-sdcard.img`. The image boots straight into kek running pdp11_os.
+`out/luckfox-kek-sdcard.img`. It can also build the same system for the board's on-board
+flash (see [On-board flash](#on-board-flash-instead-of-an-sd-card)). The image boots straight into kek running pdp11_os.
 It contains:
 
 - u-boot, the Linux 5.10 kernel and a Buildroot root file system, all built from the
@@ -35,6 +36,7 @@ The SDK builds in an Ubuntu 22.04 container, so the host needs only docker or po
 | Setting | Default | |
 |---|---|---|
 | `PDP11OS_IMG` | (required) | RL02 disk image to boot |
+| `MEDIUM` | sd_card | `spi_nand`: build for the on-board flash instead (see below) |
 | `VXLAN_HOST` | (none) | address of the VXLAN peer (e.g. a cppdecnet node); not set = no DEUNA, so no network in pdp11_os |
 | `VXLAN_PORT` / `VXLAN_VNI` | 4789 / 1 | |
 | `NET_IF` | eth0 | host interface whose IP traffic the guest shares; empty = VXLAN only |
@@ -65,6 +67,31 @@ To change the kernel permanently, add `CONFIG_...` lines to `kernel.config`.
 
 To change what kek runs, edit `/userdata/kek/kek.conf` (`KEK_ARGS`, `KEK_ENABLE`) and
 `/userdata/kek/net.cmds`, then run `/etc/init.d/S99kek restart`.
+
+## On-board flash instead of an SD card
+
+The Pico Plus has 128 MB of SPI NAND flash, and boots from it whenever it holds a
+boot loader: Luckfox ships it with their own Buildroot there, so a card is then
+never looked at. Erasing the flash's boot loader did not make our board boot from
+its 128 GB card either (it went to maskrom mode). So kek can go in the flash instead:
+
+    MEDIUM=spi_nand PDP11OS_IMG=... VXLAN_HOST=... ./mk-sdcard.sh
+
+This builds `out/luckfox-kek-spinand-update.img`, with the same system as the card
+image. The flash partitions are the stock ones, except oem (Luckfox's camera apps,
+about 17 MB used) is 22 MB instead of 30, and userdata is 18 MB instead of 6, so
+that the 10 MB disk image fits. Switching `MEDIUM` cleans the SDK build first.
+
+To write it, put the board in maskrom mode (hold BOOT while plugging in USB), then
+
+    ../work/luckfox-pico/tools/linux/Linux_Upgrade_Tool/upgrade_tool uf out/luckfox-kek-spinand-update.img
+
+(`upgrade_tool` lives in the SDK, so use your `SDK_DIR`.) This replaces Luckfox's
+system in the flash: to keep it, save the partitions first, from the running board,
+with `nanddump -f <file> /dev/mtdN` for each mtd in `/proc/mtd`.
+
+Without an Ethernet cable kek waits 30 s for an address and then starts anyway; its
+console is then reachable over USB: `adb forward tcp:2323 tcp:2323`, `telnet localhost 2323`.
 
 ## Patches to the SDK
 
