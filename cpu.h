@@ -195,7 +195,7 @@ public:
 	// hoisted out of the per-instruction path: see cpu.cpp.
 	void     run_until(kek_event_t *const stop_event);
 	// The two halves of step(), shared by step() and run_until().
-	void     step_interrupts ();  // count the instruction, take a pending interrupt or trap
+	bool     step_interrupts ();  // count the instruction, take a pending interrupt or trap; false: stop (event set)
 	uint16_t read_mem_slow (const uint16_t a, const word_mode_t word_mode, const d_i_space_t space);
 	bool     write_mem_slow(const uint16_t a, const word_mode_t word_mode, const uint16_t value, const d_i_space_t space);
 	uint16_t read_mem (const uint16_t a, const word_mode_t word_mode, const d_i_space_t space);  // in the current run mode

@@ -382,7 +382,9 @@ void cpu::unqueue_interrupt(const uint8_t level, const uint16_t vector)
 #endif
 }
 
-HOTCODE void cpu::add_to_MMR1(const int reg, const int delta)
+// always_inline: after run_until() was changed to look at the stop event once per block of
+// instructions the compiler stopped inlining this into getGAM(), which cost ~3 %
+HOTCODE __attribute__((always_inline)) inline void cpu::add_to_MMR1(const int reg, const int delta)
 {
 	assert(reg >= 0 && reg < 8);
 	assert(delta >= -2 && delta <= 2);
@@ -1585,8 +1587,10 @@ HOTCODE bool cpu::misc_operations(const uint16_t instr)
 {
 	switch(instr) {
 		case 0b0000000000000000: // HALT
-			if (getPSW_runmode() == 0)  // only in kernel mode
+			if (getPSW_runmode() == 0) {  // only in kernel mode
 				*event = EVENT_HALT;
+				any_queued_interrupts = true;  // makes run_until() look at the event: see step_interrupts()
+			}
 			else
 				trap(010);  // reserved instruction
 			return true;
@@ -1763,6 +1767,7 @@ HOTCODE void cpu::trap(uint16_t vector, const int new_ipl)
 
 				if (processing_trap_depth >= 3) {
 					*event = EVENT_HALT;
+					any_queued_interrupts = true;  // see step_interrupts()
 					break;
 				}
 
@@ -2828,7 +2833,11 @@ static const std::array<uint16_t, 16> branch_table = [] {
 
 // step_interrupts() and step_instruction() are always_inline so that step() and run_until() each
 // get a copy without a call in between: run_until() is only faster if its loop body is flat.
-HOTCODE __attribute__((always_inline)) inline void cpu::step_interrupts()
+// Returns false when the event (HALT, ...) has been set by the instruction just executed: HALT
+// and a triple fault raise any_queued_interrupts as well, so that this slow path, and not a read
+// of the event after every instruction, is what tells run_until() to stop. The interrupt stays
+// pending, as when the loop used to stop before the next step_interrupts().
+HOTCODE __attribute__((always_inline)) inline bool cpu::step_interrupts()
 {
 	if (++instructions_executed_low == 0) [[unlikely]]
 		instructions_executed_high++;
@@ -2841,6 +2850,11 @@ HOTCODE __attribute__((always_inline)) inline void cpu::step_interrupts()
 	// look before taking: the exchange is expensive on the ESP32
 	if (any_queued_interrupts.load(std::memory_order_relaxed) && any_queued_interrupts.exchange(false, std::memory_order_relaxed)) {
 #endif
+		if (load_relaxed_p(event) != EVENT_NONE) [[unlikely]] {
+			any_queued_interrupts = true;
+			return false;
+		}
+
 		if (delayed_trap.has_value()) {
 			DOLOG(log_ss::LS_TRACE, "delayed trap %06o", delayed_trap.value());
 			trap(delayed_trap.value(), 7);
@@ -2856,6 +2870,8 @@ HOTCODE __attribute__((always_inline)) inline void cpu::step_interrupts()
 			execute_any_pending_interrupt();
 		}
 	}
+
+	return true;
 }
 
 // Throws an int when the instruction traps (MMU abort, odd address, bus error, ...); the trap
@@ -2930,9 +2946,15 @@ HOTCODE bool cpu::step()
 // else is handed over through this variable.
 HOTCODE void cpu::run_until(kek_event_t *const stop_event)
 {
+	// The event is looked at once per block of instructions, not after every one: a stop
+	// request from another thread is seen at most this many instructions late. An event set by
+	// the emulated CPU itself (HALT) is caught at once through step_interrupts()' return value.
+	constexpr unsigned block = 256;
+
 	while(load_relaxed_p(stop_event) == EVENT_NONE) {
 		// first instruction after (re)entering: interrupt check outside the try, as in step()
-		step_interrupts();
+		if (!step_interrupts())
+			break;
 
 		try {
 			step_instruction();
@@ -2940,8 +2962,11 @@ HOTCODE void cpu::run_until(kek_event_t *const stop_event)
 			// Hot path. Unlike step(), an exception from step_interrupts() is caught here
 			// instead of ending the emulation thread.
 			while(load_relaxed_p(stop_event) == EVENT_NONE) {
-				step_interrupts();
-				step_instruction();
+				for(unsigned n=0; n<block; n++) {
+					if (!step_interrupts())
+						break;
+					step_instruction();
+				}
 			}
 		}
 		catch(const int exception_nr) {
