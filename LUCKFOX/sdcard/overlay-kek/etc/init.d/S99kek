@@ -19,7 +19,9 @@ start() {
 		sleep 1; n=$((n + 1))
 	done
 	echo "Starting kek"
-	TERM=${TERM:-vt100} start-stop-daemon -S -b -m -p $PIDFILE -d $DIR -x /bin/sh -- \
+	# Luckfox BusyBox start-stop-daemon has no -d: change directory first
+	cd $DIR || return 1
+	TERM=${TERM:-vt100} start-stop-daemon -S -b -m -p $PIDFILE -x /bin/sh -- \
 		-c "exec ./kek $KEK_ARGS > kek.out 2>&1 < /dev/null"
 }
 

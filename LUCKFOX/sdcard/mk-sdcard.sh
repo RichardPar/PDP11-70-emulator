@@ -12,6 +12,9 @@
 #
 # Settings (environment):
 #   PDP11OS_IMG   RL02 image to boot (required for a build)
+#   MEDIUM        sd_card (default): out/luckfox-kek-sdcard.img, to dd to a card
+#                 spi_nand: out/luckfox-kek-spinand-update.img, for the Pico Plus's on-board
+#                 flash, written over USB with upgrade_tool (see README.md)
 #   VXLAN_HOST    DECnet/Ethernet VXLAN peer, e.g. 192.0.2.1 (default: none, then no DEUNA: pdp11_os has no network)
 #   VXLAN_PORT    default 4789
 #   VXLAN_VNI     default 1
@@ -40,8 +43,26 @@ VXLAN_VNI=${VXLAN_VNI:-1}
 NET_IF=${NET_IF-eth0}
 IMAGE_TAG=luckfox-sdk-build:22.04
 
-BOARD_BASE=BoardConfig-SD_CARD-Buildroot-RV1103_Luckfox_Pico_Plus-IPC.mk
-BOARD_KEK=BoardConfig-SD_CARD-Buildroot-RV1103_Luckfox_Pico_Plus-KEK.mk
+MEDIUM=${MEDIUM:-sd_card}
+case "$MEDIUM" in
+sd_card)
+	BOARD_BASE=BoardConfig-SD_CARD-Buildroot-RV1103_Luckfox_Pico_Plus-IPC.mk
+	BOARD_KEK=BoardConfig-SD_CARD-Buildroot-RV1103_Luckfox_Pico_Plus-KEK.mk
+	SDK_IMG=sd_update.img
+	OUT_IMG=luckfox-kek-sdcard.img
+	PARTS=
+	;;
+spi_nand)
+	BOARD_BASE=BoardConfig-SPI_NAND-Buildroot-RV1103_Luckfox_Pico_Plus-IPC.mk
+	BOARD_KEK=BoardConfig-SPI_NAND-Buildroot-RV1103_Luckfox_Pico_Plus-KEK.mk
+	SDK_IMG=update.img
+	OUT_IMG=luckfox-kek-spinand-update.img
+	# stock: 30M oem, 6M userdata, 85M rootfs. /userdata/kek needs room for the
+	# 10 MB disk image; oem (the camera apps) uses about 17 MB of its 30.
+	PARTS="256K(env),256K@256K(idblock),512K(uboot),4M(boot),22M(oem),18M(userdata),80M(rootfs)"
+	;;
+*) echo "mk-sdcard: MEDIUM must be sd_card or spi_nand" >&2; exit 1 ;;
+esac
 
 die() { echo "mk-sdcard: $*" >&2; exit 1; }
 step() { echo; echo "=== $* ==="; }
@@ -190,6 +211,7 @@ install_kek() {
 		echo "export RK_KERNEL_DEFCONFIG_FRAGMENT=kek.config"
 		echo "# memory reserved for camera/video buffers (stock: 24M of the 64 MB); kek uses neither"
 		echo "export RK_BOOTARGS_CMA_SIZE=1M"
+		[ -n "$PARTS" ] && echo "export RK_PARTITION_CMD_IN_ENV=\"$PARTS\""
 		echo "export RK_PRE_BUILD_USERDATA_SCRIPT=kek-userdata-pre.sh"
 		echo "export RK_POST_OVERLAY=\"\$RK_POST_OVERLAY overlay-kek\""
 	} >"$cfg/$BOARD_KEK"
@@ -200,16 +222,32 @@ case "$CMD" in
 build)
 	get_sdk
 	patch_sdk
-	install_kek
 	build_container
+	# u-boot and the partition layout differ per medium: start over on a switch.
+	# The clean also forgets the chosen board, so it goes before install_kek.
+	if [ "$(cat "$SDK_DIR/.kek-medium" 2>/dev/null || echo sd_card)" != "$MEDIUM" ]; then
+		step "Boot medium is now $MEDIUM: cleaning the SDK build"
+		in_container "./build.sh clean"
+	fi
+	echo "$MEDIUM" >"$SDK_DIR/.kek-medium"
+	install_kek
 	step "Building the SDK (first run: about an hour)"
 	in_container "./build.sh all"
-	img=$SDK_DIR/output/image/sd_update.img
+	img=$SDK_DIR/output/image/$SDK_IMG
 	[ -f "$img" ] || die "no $img: see the build output above"
 	mkdir -p "$OUT"
-	cp "$img" "$OUT/luckfox-kek-sdcard.img"
+	cp "$img" "$OUT/$OUT_IMG"
 	step "Done"
-	ls -l "$OUT/luckfox-kek-sdcard.img"
+	ls -l "$OUT/$OUT_IMG"
+	if [ "$MEDIUM" = spi_nand ]; then
+		cat <<-EOF
+
+			Write it to the on-board flash: hold BOOT while plugging in USB (maskrom mode), then
+			  sudo $SDK_DIR/tools/linux/Linux_Upgrade_Tool/upgrade_tool uf $OUT/$OUT_IMG
+			Boot the board, then: telnet <board IP> 2323   (root password for ssh: luckfox)
+		EOF
+		exit 0
+	fi
 	cat <<-EOF
 
 		Write it to the SD card (check the device name with lsblk first!):

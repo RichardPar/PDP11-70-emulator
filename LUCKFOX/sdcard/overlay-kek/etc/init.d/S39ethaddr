@@ -1,0 +1,63 @@
+#!/bin/sh
+# Give eth0 the same MAC address on every boot.
+#
+# The board has no MAC address of its own: u-boot makes up a random one at each
+# boot, so DHCP hands out a new IP address each time and VXLAN peers that allow
+# only known hosts stop accepting the board. This runs before the network comes
+# up (S40network, S41dhcpcd) and sets eth0 to:
+#   - the address in /userdata/ethaddr (e.g. 02:12:34:56:78:9a), if that exists;
+#   - else one derived from the chip's unique serial number (OTP), so it also
+#     survives reflashing;
+#   - else (no serial) a random one, saved to /userdata/ethaddr for next time.
+# The derived and random addresses are locally administered (02:xx:xx:xx:xx:xx).
+
+IF=eth0
+SAVED=/userdata/ethaddr
+
+valid() {
+	echo "$1" | grep -qiE '^[0-9a-f]{2}(:[0-9a-f]{2}){5}$'
+}
+
+derive() {
+	serial=$(sed -n 's/^Serial[[:space:]]*:[[:space:]]*//p' /proc/cpuinfo)
+	case "$serial" in
+	"" | *[!0]*) ;;
+	*) serial= ;;	# all zeros: no serial
+	esac
+	[ -n "$serial" ] || return 1
+	h=$(echo "luckfox-eth0-$serial" | md5sum | cut -c1-10)
+	echo "02:$(echo "$h" | sed 's/\(..\)/\1:/g; s/:$//')"
+}
+
+random_mac() {
+	h=$(head -c 5 /dev/urandom | od -An -tx1 | tr -d ' \n')
+	echo "02:$(echo "$h" | sed 's/\(..\)/\1:/g; s/:$//')"
+}
+
+start() {
+	[ -d /sys/class/net/$IF ] || return 0
+	mac=
+	[ -f $SAVED ] && mac=$(tr -d ' \r\n' < $SAVED)
+	if ! valid "$mac"; then
+		mac=$(derive)
+		if ! valid "$mac"; then
+			mac=$(random_mac)
+			echo "$mac" > $SAVED
+		fi
+	fi
+	cur=$(cat /sys/class/net/$IF/address)
+	[ "$cur" = "$mac" ] && return 0
+	echo "Setting $IF MAC address to $mac"
+	up=0
+	ifconfig $IF | grep -q "UP" && up=1
+	ifconfig $IF down
+	ifconfig $IF hw ether "$mac"
+	[ $up = 1 ] && ifconfig $IF up
+	return 0
+}
+
+case "$1" in
+start) start ;;
+stop | restart | reload) ;;
+*) echo "Usage: $0 {start}"; exit 1 ;;
+esac

@@ -9,6 +9,7 @@
 #include <linux/neighbour.h>
 #include <linux/netlink.h>
 #include <linux/rtnetlink.h>
+#include <linux/sockios.h>
 #include <net/ethernet.h>
 #include <net/if.h>
 #include <netinet/in.h>
@@ -140,6 +141,42 @@ static int packet_socket(const int if_index, const uint16_t protocol)
 	return fd;
 }
 
+// from linux/ethtool.h, which cannot be included beside net/ethernet.h with musl
+struct ethtool_value { uint32_t cmd, data; };
+constexpr const uint32_t ETHTOOL_GFLAGS = 0x25, ETHTOOL_SFLAGS = 0x26, ETH_FLAG_LRO = 1 << 15;
+constexpr const uint32_t ETHTOOL_GTSO = 0x1e, ETHTOOL_STSO = 0x1f, ETHTOOL_GGRO = 0x2b, ETHTOOL_SGRO = 0x2c;
+
+// The packet socket sees frames as the kernel holds them, not as they are on the wire: GRO and LRO
+// join received TCP segments into one large frame, and TSO leaves the host's own segments large
+// until the NIC splits them. The guest takes frames of at most max_frame bytes, so those would be
+// cut off and lost (TCP to the guest then crawls on retransmissions). Turn them off for the device.
+static void no_offloads(const std::string & dev)
+{
+	int fd = socket(AF_INET, SOCK_DGRAM, 0);
+	if (fd == -1)
+		return;
+
+	auto set = [&](const uint32_t get_cmd, const uint32_t set_cmd, const uint32_t bit, const char *const what) {
+		(void)what;  // no logging in a TURBO build
+		ifreq         ifr { };
+		ethtool_value v   { get_cmd, 0 };
+		strncpy(ifr.ifr_name, dev.c_str(), IFNAMSIZ - 1);
+		ifr.ifr_data = reinterpret_cast<char *>(&v);
+		if (ioctl(fd, SIOCETHTOOL, &ifr) == -1 || (v.data & bit) == 0)
+			return;  // not there or already off
+		v.cmd   = set_cmd;
+		v.data &= ~bit;
+		if (ioctl(fd, SIOCETHTOOL, &ifr) == -1)
+			DOLOG(log_ss::LS_ETH, "cannot turn off %s on %s: %s", what, dev.c_str(), strerror(errno));
+		else
+			DOLOG(log_ss::LS_ETH, "%s turned off on %s", what, dev.c_str());
+	};
+	set(ETHTOOL_GGRO,   ETHTOOL_SGRO,   1,            "GRO");
+	set(ETHTOOL_GFLAGS, ETHTOOL_SFLAGS, ETH_FLAG_LRO, "LRO");
+	set(ETHTOOL_GTSO,   ETHTOOL_STSO,   1,            "TSO");
+	close(fd);
+}
+
 bool eth_transport_packet::begin()
 {
 	int probe = socket(AF_INET, SOCK_DGRAM, 0);
@@ -163,6 +200,8 @@ bool eth_transport_packet::begin()
 	mr.mr_type    = PACKET_MR_PROMISC;
 	if (setsockopt(fd, SOL_PACKET, PACKET_ADD_MEMBERSHIP, &mr, sizeof mr) == -1)
 		DOLOG(log_ss::LS_ETH, "promiscuous mode on %s: %s", dev_name.c_str(), strerror(errno));
+
+	no_offloads(dev_name);
 
 	// host <-> guest (see the header); without these the guest still reaches the rest of the network
 	if (lo_index == -1 || (lo_fd = packet_socket(lo_index, 0)) == -1)
