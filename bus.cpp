@@ -37,7 +37,8 @@ bus::bus()
 bus::~bus()
 {
 	delete kw11_l_;
-	delete c;
+	// the CPU goes after the devices: their destructors (and threads, until joined) still
+	// queue/unqueue interrupts on it, e.g. deuna::~deuna()
 #if !defined(TEENSY4_1)
 	delete tm11;
 #endif
@@ -49,6 +50,7 @@ bus::~bus()
 	delete rp06_;
 	delete deqna_;
 	delete deuna_;
+	delete c;
 	delete m;
 }
 
