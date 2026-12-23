@@ -2837,11 +2837,8 @@ static const std::array<uint16_t, 16> branch_table = [] {
 // and a triple fault raise any_queued_interrupts as well, so that this slow path, and not a read
 // of the event after every instruction, is what tells run_until() to stop. The interrupt stays
 // pending, as when the loop used to stop before the next step_interrupts().
-HOTCODE __attribute__((always_inline)) inline bool cpu::step_interrupts()
+HOTCODE __attribute__((always_inline)) inline bool cpu::step_interrupts_nocount()
 {
-	if (++instructions_executed_low == 0) [[unlikely]]
-		instructions_executed_high++;
-
 #if defined(TEENSY4_1)
 	if (any_queued_interrupts) {
 		any_queued_interrupts = false;
@@ -2872,6 +2869,15 @@ HOTCODE __attribute__((always_inline)) inline bool cpu::step_interrupts()
 	}
 
 	return true;
+}
+
+// As above, and counts the instruction. run_until() does the counting itself, once per block.
+HOTCODE __attribute__((always_inline)) inline bool cpu::step_interrupts()
+{
+	if (++instructions_executed_low == 0) [[unlikely]]
+		instructions_executed_high++;
+
+	return step_interrupts_nocount();
 }
 
 // Throws an int when the instruction traps (MMU abort, odd address, bus error, ...); the trap
@@ -2951,6 +2957,19 @@ HOTCODE void cpu::run_until(kek_event_t *const stop_event)
 	// the emulated CPU itself (HALT) is caught at once through step_interrupts()' return value.
 	constexpr unsigned block = 256;
 
+	// Instructions started in the current block. They are added to the 64 bit instruction count
+	// when the block ends (also when it ends early or with a trap), not one by one: the count
+	// is only used for statistics and for the KW11-L's speed estimate, so being up to a block
+	// behind does not matter. Counted as before: an instruction counts once it has started.
+	unsigned started = 0;
+	auto flush_count = [&]() {
+		const uint32_t before = instructions_executed_low;
+		instructions_executed_low = before + started;
+		if (instructions_executed_low < before)
+			instructions_executed_high++;
+		started = 0;
+	};
+
 	while(load_relaxed_p(stop_event) == EVENT_NONE) {
 		// first instruction after (re)entering: interrupt check outside the try, as in step()
 		if (!step_interrupts())
@@ -2962,14 +2981,18 @@ HOTCODE void cpu::run_until(kek_event_t *const stop_event)
 			// Hot path. Unlike step(), an exception from step_interrupts() is caught here
 			// instead of ending the emulation thread.
 			while(load_relaxed_p(stop_event) == EVENT_NONE) {
-				for(unsigned n=0; n<block; n++) {
-					if (!step_interrupts())
+				while(started < block) {
+					started++;
+					if (!step_interrupts_nocount())
 						break;
 					step_instruction();
 				}
+				flush_count();
 			}
 		}
 		catch(const int exception_nr) {
+			flush_count();
+
 			// as in step()
 			DOLOG(log_ss::LS_TRACE, "trap during execution of command (%d)", exception_nr);
 
