@@ -62,6 +62,7 @@ fi
 # Optional speed switches:
 #   KEK_TURBO=1   compile out all logging (TURBO build)
 #   KEK_OPT=-O3   optimisation level (default -O2, as upstream's RelWithDebInfo)
+#   KEK_CRYPTO=OFF  leave out the crypto accelerator device (default ON)
 KEK_TURBO=${KEK_TURBO:-0}
 KEK_OPT=${KEK_OPT:--O2}
 KEK_PROF=${KEK_PROF:-0}   # 1: link the SIGPROF sampler from prof/ (see prof/sampler.c)
@@ -100,7 +101,7 @@ OUT="$HERE/out/kek$SUFFIX"
 cmake -S "$TOP" -B "$BUILD" \
 	-DCMAKE_TOOLCHAIN_FILE="$HERE/toolchain-luckfox.cmake" \
 	-DLUCKFOX_TOOLCHAIN="$LUCKFOX_TOOLCHAIN" -DLUCKFOX_SYSROOT="$LUCKFOX_SYSROOT" \
-	-DSDL3_FOUND=OFF -DTURBO=$KEK_TURBO \
+	-DSDL3_FOUND=OFF -DTURBO=$KEK_TURBO -DKEK_CRYPTO=${KEK_CRYPTO:-ON} \
 	-DCMAKE_CXX_FLAGS_RELWITHDEBINFO="$KEK_OPT -g -DNDEBUG $PGO_FLAGS" \
 	-DCMAKE_EXE_LINKER_FLAGS="-static -L$LUCKFOX_SYSROOT/lib $PROF_LDFLAGS"
 # CMake does not know the sampler/PGO objects (passed as linker flags): relink when they are used

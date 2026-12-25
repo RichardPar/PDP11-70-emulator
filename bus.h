@@ -14,6 +14,7 @@
 
 #include "device.h"
 #include "dc11.h"
+#include "crypto.h"
 #include "dz11.h"
 #include "log.h"
 #include "mmu.h"
@@ -83,6 +84,9 @@ private:
 	rp06    *rp06_   { nullptr };
 	deqna   *deqna_  { nullptr };
 	deuna   *deuna_  { nullptr };
+#if defined(KEK_WITH_CRYPTO) && KEK_WITH_CRYPTO
+	crypto  *crypto_ { nullptr };
+#endif
 
 	uint16_t microprogram_break_register { 0 };
 
@@ -137,6 +141,9 @@ public:
 	void add_RP06  (rp06   *const rp06_  );
 	void add_DEQNA (deqna  *const deqna_ );
 	void add_DEUNA (deuna  *const deuna_ );
+#if defined(KEK_WITH_CRYPTO) && KEK_WITH_CRYPTO
+	void add_CRYPTO(crypto *const crypto_);
+#endif
 
 	memory *getRAM()    { return m;       }
 	cpu    *getCpu()    { return c;       }

@@ -23,6 +23,15 @@ else()
 	MESSAGE("normal build")
 endif()
 
+# memory mapped crypto accelerator (floating CSR space 0163000); -DKEK_CRYPTO=OFF excludes it
+option(KEK_CRYPTO "Include the crypto accelerator device" ON)
+if (KEK_CRYPTO)
+	MESSAGE("crypto accelerator enabled")
+	SET(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -DKEK_WITH_CRYPTO=1")
+else()
+	MESSAGE("crypto accelerator excluded")
+endif()
+
 set(APP_IMGUI_SOURCES
 	${CMAKE_SOURCE_DIR}/imgui/imgui.cpp
 	${CMAKE_SOURCE_DIR}/imgui/imgui_draw.cpp
@@ -56,6 +65,8 @@ set(APP_SOURCES
   comm_pst.cpp
   comm_tcp_socket_client.cpp
   comm_tcp_socket_server.cpp
+  crypto.cpp
+  crypto_pk.cpp
   console.cpp
   console_comm.cpp
   console_imgui.cpp

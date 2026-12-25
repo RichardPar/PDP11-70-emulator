@@ -36,6 +36,7 @@
 #include "disk_backend.h"
 #include "disk_backend_file.h"
 #include "disk_backend_nbd.h"
+#include "crypto.h"
 #include "dc11.h"
 #include "dz11.h"
 #include "eth_transport.h"
@@ -762,6 +763,10 @@ int main(int argc, char *argv[])
 	dc11_->begin();
 	b->add_DC11(dc11_);
 	//
+
+#if defined(KEK_WITH_CRYPTO) && KEK_WITH_CRYPTO
+	b->add_CRYPTO(new crypto(b));
+#endif
 
 	tm_11 *tm_11_ = new tm_11(b);
 	b->add_tm11(tm_11_);

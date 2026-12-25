@@ -50,6 +50,9 @@ bus::~bus()
 	delete rp06_;
 	delete deqna_;
 	delete deuna_;
+#if defined(KEK_WITH_CRYPTO) && KEK_WITH_CRYPTO
+	delete crypto_;
+#endif
 	delete c;
 	delete m;
 }
@@ -191,10 +194,22 @@ void bus::reset(const bool hard)
 		deqna_->reset(hard);
 	if (deuna_)
 		deuna_->reset(hard);
+#if defined(KEK_WITH_CRYPTO) && KEK_WITH_CRYPTO
+	if (crypto_)
+		crypto_->reset(hard);
+#endif
 
 	mmu_->setMMR0(0);
 	mmu_->setMMR3(0);
 }
+
+#if defined(KEK_WITH_CRYPTO) && KEK_WITH_CRYPTO
+void bus::add_CRYPTO(crypto *const crypto_)
+{
+	delete this->crypto_;
+	this->crypto_ = crypto_;
+}
+#endif
 
 void bus::add_DEQNA(deqna *const deqna_)
 {
@@ -540,6 +555,11 @@ HOTCODE uint16_t bus::read_IO(const uint16_t a, const word_mode_t word_mode, con
 	if (deqna_ && a >= DEQNA_BASE && a < DEQNA_END)
 		return word_mode == wm_byte ? deqna_->read_byte(a) : deqna_->read_word(a);
 
+#if defined(KEK_WITH_CRYPTO) && KEK_WITH_CRYPTO
+	if (crypto_ && a >= CRYPTO_BASE && a < CRYPTO_END)
+		return word_mode == wm_byte ? crypto_->read_byte(a) : crypto_->read_word(a);
+#endif
+
 	// LO size register field must be all 1s, so subtract 1
 	uint32_t system_size = m->get_memory_size() / 64 - 1;
 	if (system_size == 0177777)
@@ -819,6 +839,13 @@ HOTCODE bool bus::write_IO(const uint16_t a, const word_mode_t word_mode, const 
 		word_mode == wm_byte ? deqna_->write_byte(a, value) : deqna_->write_word(a, value);
 		return false;
 	}
+
+#if defined(KEK_WITH_CRYPTO) && KEK_WITH_CRYPTO
+	if (crypto_ && a >= CRYPTO_BASE && a < CRYPTO_END) {
+		word_mode == wm_byte ? crypto_->write_byte(a, value) : crypto_->write_word(a, value);
+		return false;
+	}
+#endif
 
 	if (a >= 0172100 && a <= 0172137) {  // MM11-LP parity
 		DOLOG(log_ss::LS_BUS_IO, "WRITE-I/O MM11-LP parity (%06o): %o", a, value);
